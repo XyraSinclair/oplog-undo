@@ -88,15 +88,27 @@ function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
     return ArrayBuffer.isView(value) ? value : Object.freeze(value)
 }
 
-function sameValue(a: unknown, b: unknown, seen = new WeakMap<object, object>()): boolean {
+function sameValue(
+    a: unknown,
+    b: unknown,
+    seenA = new WeakMap<object, object>(),
+    seenB = new WeakMap<object, object>(),
+): boolean {
     if (Object.is(a, b)) return true
     if (typeof a !== 'object' || a === null || typeof b !== 'object' || b === null) return false
     if (Object.getPrototypeOf(a) !== Object.getPrototypeOf(b)) return false
-    if (seen.has(a)) return seen.get(a) === b
-    seen.set(a, b)
+    if (seenA.has(a) || seenB.has(b)) return seenA.get(a) === b && seenB.get(b) === a
+    seenA.set(a, b)
+    seenB.set(b, a)
 
     if (a instanceof Date && b instanceof Date) return Object.is(a.getTime(), b.getTime())
     if (a instanceof RegExp && b instanceof RegExp) return a.source === b.source && a.flags === b.flags
+    if (a instanceof ArrayBuffer && b instanceof ArrayBuffer) {
+        if (a.byteLength !== b.byteLength) return false
+        const aa = new Uint8Array(a)
+        const bb = new Uint8Array(b)
+        return aa.every((byte, index) => byte === bb[index])
+    }
     if (ArrayBuffer.isView(a) && ArrayBuffer.isView(b)) {
         if (a.byteLength !== b.byteLength) return false
         const aa = new Uint8Array(a.buffer, a.byteOffset, a.byteLength)
@@ -109,19 +121,22 @@ function sameValue(a: unknown, b: unknown, seen = new WeakMap<object, object>())
         const right = [...b]
         return left.every(([key, value], index) => {
             const pair = right[index]
-            return pair !== undefined && sameValue(key, pair[0], seen) && sameValue(value, pair[1], seen)
+            return pair !== undefined
+                && sameValue(key, pair[0], seenA, seenB)
+                && sameValue(value, pair[1], seenA, seenB)
         })
     }
     if (a instanceof Set && b instanceof Set) {
         if (a.size !== b.size) return false
         const right = [...b]
-        return [...a].every((value, index) => sameValue(value, right[index], seen))
+        return [...a].every((value, index) => sameValue(value, right[index], seenA, seenB))
     }
 
     const aKeys = Reflect.ownKeys(a).filter((key) => Object.prototype.propertyIsEnumerable.call(a, key))
     const bKeys = Reflect.ownKeys(b).filter((key) => Object.prototype.propertyIsEnumerable.call(b, key))
     if (aKeys.length !== bKeys.length) return false
-    return aKeys.every((key) => bKeys.includes(key) && sameValue(Reflect.get(a, key), Reflect.get(b, key), seen))
+    return aKeys.every((key) =>
+        bKeys.includes(key) && sameValue(Reflect.get(a, key), Reflect.get(b, key), seenA, seenB))
 }
 
 class UndoLogImpl<S, Op> implements UndoLog<S, Op> {
@@ -142,7 +157,11 @@ class UndoLogImpl<S, Op> implements UndoLog<S, Op> {
     }
 
     get log(): readonly LogEntry<Op, S>[] {
-        return Object.freeze([...this.entries])
+        const detached = this.entries.map((entry): InternalLogEntry<S, Op> =>
+            entry.kind === 'checkpoint'
+                ? deepFreeze({ kind: 'checkpoint', state: deepFreeze(cloneState(entry.state)) })
+                : deepFreeze({ kind: 'operation', effect: entry.effect, op: this.freezeOp(entry.op) }))
+        return Object.freeze(detached)
     }
 
     get canUndo(): boolean {

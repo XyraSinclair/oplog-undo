@@ -172,6 +172,24 @@ describe('frozen operation values', () => {
         expect(reads).toBe(1)
         expect(Object.getOwnPropertyDescriptor(entry.op, 'value')?.get).toBeUndefined()
     })
+
+    it('detaches exotic containers again when exposing the public log', () => {
+        type MapOp = { values: Map<string, number> }
+        const history = createUndoLog<{ size: number }, MapOp>({
+            initial: { size: 0 },
+            apply: (_state, op) => ({ size: op.values.size }),
+            invert: () => ({ values: new Map() }),
+        })
+        history.dispatch({ values: new Map([['kept', 1]]) })
+        const exposed = history.log[0]
+        if (exposed?.kind !== 'operation') throw new Error('expected operation')
+        ;(exposed.op.values as Map<string, number>).set('outside mutation', 2)
+
+        const fresh = history.log[0]
+        if (fresh?.kind !== 'operation') throw new Error('expected operation')
+        expect(fresh.op.values.size).toBe(1)
+        expect(history.replayCheck()).toBe(true)
+    })
 })
 
 describe('gesture boundaries', () => {
@@ -182,6 +200,23 @@ describe('gesture boundaries', () => {
         expect(history.begin().commit({ kind: 'set', key: 'x', value: 8 })).toBe(true)
         expect(history.log).toHaveLength(1)
         expect(history.state.x).toBe(8)
+    })
+
+    it('treats a change in object sharing as a real gesture change', () => {
+        type SharingState = { left: { value: number }; right: { value: number } }
+        type SharingOp = { merge: boolean }
+        const history = createUndoLog<SharingState, SharingOp>({
+            initial: { left: { value: 1 }, right: { value: 1 } },
+            apply: (state, op) => {
+                if (!op.merge) return state
+                const shared = { value: 1 }
+                return { left: shared, right: shared }
+            },
+            invert: () => ({ merge: false }),
+        })
+        expect(history.begin().commit({ merge: true })).toBe(true)
+        expect(history.state.left).toBe(history.state.right)
+        expect(history.replayCheck()).toBe(true)
     })
 
     it('aborts exactly and rejects nesting and other writes', () => {
