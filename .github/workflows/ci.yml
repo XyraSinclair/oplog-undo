@@ -15,6 +15,12 @@ jobs:
             - uses: actions/setup-node@v4
               with:
                   node-version: ${{ matrix.node }}
+            # Keep local development pinned to the sibling checkout while
+            # making the standalone package checkout reproducible in CI.
+            - run: |
+                  mkdir -p ../cyclebench
+                  npm pack cyclebench@0.1.0 --pack-destination /tmp
+                  tar -xzf /tmp/cyclebench-0.1.0.tgz -C ../cyclebench --strip-components=1
             - run: npm install
             - run: npm test
             - run: npm run build
