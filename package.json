@@ -1,0 +1,71 @@
+{
+    "name": "oplog-undo",
+    "version": "0.1.0",
+    "description": "Undo and redo as an append-only operation log of compensating operations — one artifact for history, replay, audit, and persistence.",
+    "keywords": [
+        "undo",
+        "redo",
+        "operation-log",
+        "oplog",
+        "event-sourcing",
+        "compensating-operations",
+        "solid-js",
+        "persistence"
+    ],
+    "license": "MIT",
+    "author": "Xyra Sinclair",
+    "type": "module",
+    "sideEffects": false,
+    "exports": {
+        ".": {
+            "types": "./dist/index.d.ts",
+            "import": "./dist/index.js",
+            "default": "./dist/index.js"
+        },
+        "./solid": {
+            "types": "./dist/solid.d.ts",
+            "import": "./dist/solid.js",
+            "default": "./dist/solid.js"
+        },
+        "./persist": {
+            "types": "./dist/persist.d.ts",
+            "import": "./dist/persist.js",
+            "default": "./dist/persist.js"
+        }
+    },
+    "main": "./dist/index.js",
+    "types": "./dist/index.d.ts",
+    "files": [
+        "dist",
+        "DESIGN.md"
+    ],
+    "engines": {
+        "node": ">=18"
+    },
+    "scripts": {
+        "build": "tsc -p tsconfig.build.json",
+        "test": "vitest run",
+        "bench": "npm run build && node --expose-gc bench/receipts.mjs",
+        "release": "npm publish --access public",
+        "prepublishOnly": "npm run test && npm run build"
+    },
+    "peerDependencies": {
+        "solid-js": ">=1.7"
+    },
+    "peerDependenciesMeta": {
+        "solid-js": {
+            "optional": true
+        }
+    },
+    "devDependencies": {
+        "@types/node": "^24.0.0",
+        "cyclebench": "file:../cyclebench",
+        "redux": "^5.0.1",
+        "redux-undo": "^1.1.0",
+        "solid-js": "^1.9.14",
+        "typescript": "^5.5.0",
+        "vitest": "^1.6.0",
+        "zustand": "^5.0.0",
+        "zundo": "^2.3.0"
+    }
+}
