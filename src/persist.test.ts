@@ -20,10 +20,32 @@ describe('persistence', () => {
         save(storage, 'document', history)
 
         const wire = deserialize(storage.getItem('document') ?? '')
-        expect(wire).toMatchObject({ format: 'oplog-undo', version: 1 })
+        expect(wire).toMatchObject({ format: 'oplog-undo', version: 2, initial: testConfig.initial })
         const restored = load(storage, 'document', testConfig)
         expect(restored?.state).toEqual(history.state)
         expect(restored?.canRedo).toBe(true)
+        expect(restored?.replayCheck()).toBe(true)
+    })
+
+    it('treats the save file as the whole document, including initial state', () => {
+        type State = { count: number }
+        type Op = { value: number }
+        const config = (initial: number) => ({
+            initial: { count: initial },
+            apply: (_state: State, op: Op): State => ({ count: op.value }),
+            invert: (_op: Op, before: State): Op => ({ value: before.count }),
+        })
+        const storage = new MemoryStorage()
+        const history = createUndoLog(config(0))
+        history.dispatch({ value: 5 })
+        save(storage, 'document', history)
+
+        const wire = deserialize<State, Op>(storage.getItem('document') ?? '')
+        expect(wire.initial).toEqual({ count: 0 })
+        expect(JSON.parse(serialize(history))).toEqual(wire)
+
+        const restored = load(storage, 'document', config(100))
+        expect(restored?.state).toEqual({ count: 5 })
         expect(restored?.replayCheck()).toBe(true)
     })
 
@@ -57,22 +79,51 @@ describe('persistence', () => {
             const storage = new MemoryStorage()
             const history = createUndoLog(testConfig)
             for (let step = 0; step < 30; step++) {
-                const action = random() % 5
+                const action = random() % 8
                 if (action <= 2) {
                     const key = random() % 2 ? 'x' : 'y'
                     history.dispatch({ kind: 'set', key, value: (random() % 101) - 50 })
                 } else if (action === 3) history.undo()
-                else history.redo()
+                else if (action === 4) history.redo()
+                else if (action <= 6) {
+                    const key = random() % 2 ? 'x' : 'y'
+                    const op = { kind: 'set' as const, key, value: (random() % 101) - 50 }
+                    const gesture = history.begin()
+                    if (action === 6) gesture.abort()
+                    else gesture.commit(op)
+                } else history.compact()
             }
-            save(storage, 'session', history, { compactOnSave: seed % 2 === 0 })
+            const compactOnSave = seed % 2 === 0
+            save(storage, 'session', history, { compactOnSave })
             const restored = load(storage, 'session', testConfig)
             expect(restored?.state, `seed ${seed}`).toEqual(history.state)
+            expect(restored?.canUndo, `canUndo seed ${seed}`)
+                .toBe(compactOnSave ? false : history.canUndo)
+            expect(restored?.canRedo, `canRedo seed ${seed}`)
+                .toBe(compactOnSave ? false : history.canRedo)
             expect(restored?.replayCheck(), `seed ${seed}`).toBe(true)
         }
     })
 
+    it('optionally identifies the first operation that is not JSON-safe', () => {
+        const history = createUndoLog({
+            initial: { value: 0 },
+            apply: (_state, op: { value: number }) => ({ value: op.value }),
+            invert: (_op, before) => ({ value: before.value }),
+        })
+        history.dispatch({ value: Number.NaN })
+
+        expect(() => serialize(history)).not.toThrow()
+        expect(() => serialize(history, { verify: true }))
+            .toThrow(/Operation 1 .*structured-clone semantics differ from JSON semantics/)
+    })
+
     it('rejects unknown headers', () => {
-        expect(() => deserialize('{"format":"oplog-undo","version":2,"entries":[]}')).toThrow(/version/)
-        expect(() => deserialize('{"format":"other","version":1,"entries":[]}')).toThrow(/format/)
+        expect(() => deserialize('{"format":"oplog-undo","version":1,"entries":[]}'))
+            .toThrow(/version: 1; expected 2.*does not migrate/)
+        expect(() => deserialize('{"format":"oplog-undo","version":3,"initial":{},"entries":[]}'))
+            .toThrow(/version/)
+        expect(() => deserialize('{"format":"other","version":2,"initial":{},"entries":[]}'))
+            .toThrow(/format/)
     })
 })
