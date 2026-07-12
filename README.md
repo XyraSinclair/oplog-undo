@@ -38,8 +38,8 @@ and migratable. Ten thousand copies of the document are none of those things.
 1. **The log contains frozen values.** `dispatch` clones an operation at the
    boundary, recursively freezes its property graph, and never retains the
    caller's object. Even exotic structured-clone values are detached again
-   when the public log is read, so outside mutation cannot alter internal
-   history.
+   for the public log, so outside mutation cannot alter internal history.
+   The detached log snapshot keeps the same identity until the log mutates.
 2. **There is one write path.** User edits, undo compensations, and redo
    compensations all pass through the same pure `apply` fold. The log grows;
    it does not move a cursor backward.
@@ -55,6 +55,10 @@ and migratable. Ten thousand copies of the document are none of those things.
 `apply` and `invert` must be pure and deterministic. JSON-shaped operations
 are the portable sweet spot. The default clone is `structuredClone`; provide
 `clone` when an operation uses a domain-specific representation.
+
+Treat `history.state` as immutable outside an active gesture. Direct mutation
+bypasses the log and silently breaks `state ≡ replay(log)`; `replayCheck()`
+catches the divergence.
 
 ## API
 
@@ -72,7 +76,7 @@ history.undo()              // false when no active operation exists
 history.redo()              // false when no compensation is redoable
 history.canUndo
 history.canRedo
-history.log                 // readonly detached LogEntry[]
+history.log                 // readonly detached LogEntry[]; stable identity until mutation
 history.replay(history.log)
 history.replayCheck()
 history.compact()
@@ -94,6 +98,8 @@ drag.commit({ kind: 'move', id, before, after }) // one durable operation
 Only one gesture may be open in v0.1. Nested `begin()` calls and
 dispatch/undo/redo/compact during a gesture throw. Persistence reads the
 settled log, so saving mid-gesture never captures a transient half-state.
+Transient preview mutation during the gesture is safe: both `commit()` and
+`abort()` first rebase the core from the snapshot taken by `begin()`.
 
 ### Compaction
 
@@ -126,29 +132,38 @@ Solid.
 
 ## Persistence adapter
 
-`oplog-undo/persist` writes a versioned JSON header and restores live state by
-replay, including undo/redo reachability.
+`oplog-undo/persist` writes a versioned, self-contained JSON document and
+restores live state by replay, including undo/redo reachability.
 
 ```ts
 import { LocalStorageAdapter, save, load } from 'oplog-undo/persist'
 
 const storage = new LocalStorageAdapter()
-save(storage, 'document', history, { compactOnSave: false })
+save(storage, 'document', history, { compactOnSave: false, verify: true })
 const restored = load(storage, 'document', config)
 ```
 
 `StorageAdapter` is the three-method `getItem`/`setItem`/`removeItem`
 interface. `{ compactOnSave: true }` writes a single checkpoint without
-mutating live history. The wire contract is a JSON round trip, so persisted
-operations and state must be JSON-compatible (and therefore
-structured-cloneable).
+mutating live history. The save file is the whole document: format v2 records
+both the original `initial` state and the entries, and `load()` deliberately
+ignores `config.initial` in favor of the envelope's initial state. v0.1
+rejects older versions rather than silently migrating them.
+
+The wire contract is a JSON round trip, so persisted operations and state must
+be JSON-compatible (and therefore structured-cloneable). This validation is
+off by default. `{ verify: true }` round-trips the initial state and every
+entry before writing, then identifies the first operation whose semantics
+would change under JSON (for example `NaN`, `-0`, `Date`, or `Map`).
 
 ## Receipts
 
-Node 24.13.1, Apple Silicon, macOS; reproduce with `npm run bench`. The script
-uses `cyclebench` to interleave candidates and verify equal outputs, runs each
-memory candidate in an isolated `--expose-gc` process, and writes raw results
-to ignored `bench/latest.json`.
+Node 24.13.1, Apple Silicon, macOS; reproduce with `npm run bench`. The latest
+run was taken under substantial shared-machine load (load average 15.1 before
+and 14.6 after, with 61 logged-in users), so these are loaded-host receipts,
+not a quiet-machine ceiling. The script uses `cyclebench` to interleave
+candidates and verify equal outputs, runs each memory candidate in an isolated
+`--expose-gc` process, and writes raw results to ignored `bench/latest.json`.
 
 ### Retained memory after 10,000 dispatches
 
@@ -158,9 +173,9 @@ than manufacturing the worst case where every edit duplicates all 1 MiB.
 
 | history | retained heap + array buffers |
 |---|---:|
-| **oplog-undo** | **4.31 MiB** |
+| **oplog-undo** | **4.79 MiB** |
 | `redux-undo` | 315.07 MiB |
-| `zundo` | 314.25 MiB |
+| `zundo` | 315.09 MiB |
 
 Snapshot history is `O(n × changed state)` (and `O(n × state)` when each edit
 rebuilds the whole state); this operation log is `O(n × operation)`.
@@ -172,20 +187,24 @@ the headline equally weights 10-op and 100-op sessions.
 
 | history | median session | versus fastest |
 |---|---:|---:|
-| `zundo` | 36.4 µs | fastest (statistical tie) |
-| `redux-undo` | 38.4 µs | 1.06× |
-| **oplog-undo** | 399 µs | 11.0× |
+| `redux-undo` | 28.0 µs | fastest (statistical tie) |
+| `zundo` | 30.0 µs | 1.07× |
+| **oplog-undo** | 295 µs | 10.5× |
 
-The cost is chiefly the safety boundary: every appended user or compensating
-operation is cloned and frozen. Small domain operations keep the absolute
-cost modest, but this library is not the throughput winner.
+The cost is chiefly the safety boundary: each caller-owned operation and each
+fresh inverse is cloned and frozen. Library-owned frozen compensations are
+reused by undo/redo. Small domain operations keep the absolute cost modest,
+but this library is not the throughput winner.
 
 ### The honest undo loss
 
-With a 32 KiB apply step, an undo+redo round trip takes 22.4 µs here versus
-268 ns for `redux-undo` and 814 ns for `zundo`. Snapshot undo restores a
-reference in `O(1)`; compensating undo must run the domain's `apply`. That
-83.7× loss is the direct price of not retaining state snapshots.
+With a 32 KiB edit, an undo+redo round trip takes 10.8 µs here versus 225 ns
+for `redux-undo` and 717 ns for `zundo`: a 47.9× steady-state ratio to the
+fastest snapshot incumbent in this loaded run. An apply-only control takes
+5.34 µs. Roughly half the oplog time is therefore the two required domain
+folds; the other half is the clone/freeze ownership boundary for the two fresh
+inverse operations. Snapshot undo restores a reference in `O(1)` and pays
+neither cost on this path.
 
 ### Persistence size
 
@@ -198,12 +217,15 @@ For the same 100-operation session over a ~0.75 MiB JSON state:
 
 ## Verification
 
-The suite includes frozen-payload and getter materialization batteries,
-gesture no-op/abort/nesting cases, compaction-boundary behavior, persistence
-round trips (including a mid-gesture save), Solid reactive-root tests, and a
-snapshot-stack oracle. The oracle executes 2,000 deterministic seeds / 80,000
-actions across dispatch, undo, redo, gesture commit/abort, and compact. After
-every action it checks live state, `replayCheck()`, and JSON-log replay.
+The 24-test suite includes frozen-payload and getter materialization batteries,
+owned-operation clone counts, stable log identity, gesture no-op/abort/nesting
+cases, compaction-boundary behavior, self-contained persistence and optional
+JSON-safety checks, Solid reactive-root tests, and a snapshot-stack oracle.
+The oracle executes 2,000 deterministic seeds / 80,000 actions across dispatch,
+undo, redo, gesture commit/abort, and compact. After every action it checks
+live state, `canUndo`, `canRedo`, `replayCheck()`, and JSON-log replay. A
+separate 500-seed persistence fuzz mixes gestures and compaction into save/load
+round trips.
 
 ## Honest limitations
 

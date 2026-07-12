@@ -34,9 +34,10 @@ The recurring failure mode is a caller passing a live array or reactive
 proxy, then mutating or reconciling it in place. If the log retained that
 reference, the recorded “before” value silently changes and undo becomes a
 no-op. `dispatch` therefore clones first (`structuredClone` by default), then
-recursively freezes the clone. Public log reads are detached snapshots as a
-second boundary, covering structured-clone containers whose internal mutator
-methods cannot be disabled by `Object.freeze`.
+recursively freezes the clone. Public log reads use a cached detached snapshot
+as a second boundary, covering structured-clone containers whose internal
+mutator methods cannot be disabled by `Object.freeze`. Snapshot identity is
+stable until append or compaction invalidates it.
 
 The operation passed to `apply` and `invert` is the owned value. Those
 functions are required to be pure and must not mutate it.
@@ -45,7 +46,7 @@ functions are required to be pure and must not mutate it.
 
 Principle: alternate write paths become alternate semantics.
 
-Every operation entry is prepared and committed identically:
+Every caller-owned operation entry is prepared and committed identically:
 
 1. clone and freeze the operation;
 2. call `invert(op, stateBefore)` and own that compensation;
@@ -56,7 +57,8 @@ Every operation entry is prepared and committed identically:
 The compensation is prepared while the exact preceding state is current.
 That avoids retaining a full state per undo record: transient stacks retain
 two small operations, not document snapshots. Undo and redo call this same
-path with the prepared compensation.
+path with an already-owned frozen compensation, so only their fresh inverse
+crosses the clone/freeze boundary.
 
 If `invert` or `apply` throws, no entry and no next state are published. A
 domain may therefore reject an invalid operation without splitting live state
@@ -100,6 +102,11 @@ separate reactive store while the durable core remains settled. Consequently,
 persistence during an open gesture serializes the last complete state rather
 than a half-drawn state.
 
+Core consumers may also mutate `history.state` for a mid-gesture preview:
+commit and abort both restore the `begin()` snapshot before settling. Outside
+a gesture, state must be treated as immutable; direct mutation bypasses the
+log and violates the central invariant until `replayCheck()` detects it.
+
 Nested gestures and all other history writes during a gesture throw in v0.1.
 Implicitly nesting snapshots makes ownership and abort order ambiguous; the
 API refuses that ambiguity.
@@ -128,12 +135,16 @@ type LogEntry<Op, S> =
 The persistence envelope is:
 
 ```json
-{ "format": "oplog-undo", "version": 1, "entries": [] }
+{ "format": "oplog-undo", "version": 2, "initial": {}, "entries": [] }
 ```
 
-JSON compatibility is the wire contract. The core's clone boundary is broader
-(`structuredClone`), but custom clone values that JSON cannot represent are
-intentionally not persistable.
+The envelope is the whole document. Load replays from its `initial` value and
+does not use the live config's initial state. JSON compatibility is the wire
+contract. The core's clone boundary is broader (`structuredClone`), but custom
+clone values that JSON cannot represent are intentionally not persistable.
+Optional save verification identifies the first operation whose owned value
+would change under a JSON round trip. v0.1 rejects older formats rather than
+silently migrating them.
 
 ## Solid boundary
 
@@ -160,13 +171,14 @@ The primary oracle is deliberately simpler than the implementation:
 For 2,000 seeded sequences (80,000 actions), each action checks:
 
 1. live state equals the snapshot oracle;
-2. `replayCheck()` is true;
-3. JSON round-tripped entries replay to live state.
+2. `canUndo` and `canRedo` equal the oracle's reachability;
+3. `replayCheck()` is true;
+4. JSON round-tripped entries replay to live state.
 
 Separate batteries cover alias mutation, accessor materialization, gesture
 no-ops and aborts, nested rejection, compaction boundaries, stack rebuilding,
-mid-gesture persistence, Solid reactivity, and TypeScript inference/read-only
-surfaces.
+mid-gesture persistence, mixed gesture/compaction persistence fuzzing, Solid
+reactivity, and TypeScript inference/read-only surfaces.
 
 ## Complexity and tradeoffs
 

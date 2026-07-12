@@ -136,24 +136,17 @@ const throughput = await compare({
 throughput.print({ perInput: true })
 
 const makeOplogRoundTrip = () => {
-    let history = createUndoLog({
+    const history = createUndoLog({
         initial: makeLargeState(),
         apply: (state, op) => updateLarge(state, op.value),
         invert: (_op, before) => ({ value: before.revision }),
     })
     history.dispatch({ value: 1 })
-    let cycles = 0
+    // Reset before cyclebench starts; fixture maintenance is not measured work.
+    history.compact()
+    history.dispatch({ value: 1 })
     return () => {
         history.undo(); history.redo()
-        if (++cycles === 100) {
-            history = createUndoLog({
-                initial: makeLargeState(),
-                apply: (state, op) => updateLarge(state, op.value),
-                invert: (_op, before) => ({ value: before.revision }),
-            })
-            history.dispatch({ value: 1 })
-            cycles = 0
-        }
         return 1
     }
 }
@@ -182,9 +175,19 @@ const makeZundoRoundTrip = () => {
     }
 }
 
+const makeApplyRoundTrip = () => {
+    let state = makeLargeState()
+    return () => {
+        state = updateLarge(state, 1)
+        state = updateLarge(state, 1)
+        return state.revision
+    }
+}
+
 console.log('\nUNDO + REDO ROUND TRIP · apply-heavy 32 KiB edit')
 const undoCost = await compare({
     candidates: {
+        'apply only': makeApplyRoundTrip(),
         'oplog-undo': makeOplogRoundTrip(),
         'redux-undo': makeReduxRoundTrip(),
         zundo: makeZundoRoundTrip(),
