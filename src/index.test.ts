@@ -191,7 +191,8 @@ describe('frozen operation values', () => {
         ;(exposed.op.values as Map<string, number>).set('outside mutation', 2)
 
         expect(history.replayCheck()).toBe(true)
-        history.dispatch({ values: new Map([['next', 2]]) })
+        history.dispatch(exposed.op as MapOp)
+        ;(exposed.op.values as Map<string, number>).set('later mutation', 3)
         const fresh = history.log[0]
         if (fresh?.kind !== 'operation') throw new Error('expected operation')
         expect(fresh.op.values.size).toBe(1)

@@ -168,7 +168,7 @@ class UndoLogImpl<S, Op> implements UndoLog<S, Op> {
         const detached = this.entries.map((entry): InternalLogEntry<S, Op> =>
             entry.kind === 'checkpoint'
                 ? deepFreeze({ kind: 'checkpoint', state: deepFreeze(cloneState(entry.state)) })
-                : deepFreeze({ kind: 'operation', effect: entry.effect, op: this.freezeOp(entry.op) }))
+                : deepFreeze({ kind: 'operation', effect: entry.effect, op: this.cloneFrozenOp(entry.op) }))
         const value: readonly LogEntry<Op, S>[] = Object.freeze(detached)
         this.cachedLog = { revision: this.revision, value }
         return value
@@ -336,10 +336,14 @@ class UndoLogImpl<S, Op> implements UndoLog<S, Op> {
     }
 
     private freezeOp(op: Op): Op {
-        const cloned = this.config.clone ? this.config.clone(op) : structuredClone(op)
-        const frozen = deepFreeze(cloned)
+        const frozen = this.cloneFrozenOp(op)
         if (isObject(frozen)) libraryOwnedFrozenOps.add(frozen)
         return frozen
+    }
+
+    private cloneFrozenOp(op: Op): Op {
+        const cloned = this.config.clone ? this.config.clone(op) : structuredClone(op)
+        return deepFreeze(cloned)
     }
 
     private assertNoGesture(action: string): void {
