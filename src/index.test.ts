@@ -12,6 +12,9 @@ class SnapshotOracle {
     private past: TestState[] = []
     private future: TestState[] = []
 
+    get canUndo(): boolean { return this.past.length > 0 }
+    get canRedo(): boolean { return this.future.length > 0 }
+
     dispatch(op: TestOp): void {
         this.past.push(structuredClone(this.state))
         this.state = testConfig.apply(this.state, op)
@@ -126,6 +129,8 @@ describe('createUndoLog', () => {
                 }
 
                 expect(history.state, `seed ${seed}, step ${step}`).toEqual(oracle.state)
+                expect(history.canUndo, `canUndo seed ${seed}, step ${step}`).toBe(oracle.canUndo)
+                expect(history.canRedo, `canRedo seed ${seed}, step ${step}`).toBe(oracle.canRedo)
                 expect(history.replayCheck(), `replay seed ${seed}, step ${step}`).toBe(true)
                 const jsonLog = JSON.parse(JSON.stringify(history.log)) as LogEntry<TestOp, TestState>[]
                 expect(history.replay(jsonLog), `JSON seed ${seed}, step ${step}`).toEqual(history.state)
@@ -185,10 +190,45 @@ describe('frozen operation values', () => {
         if (exposed?.kind !== 'operation') throw new Error('expected operation')
         ;(exposed.op.values as Map<string, number>).set('outside mutation', 2)
 
+        expect(history.replayCheck()).toBe(true)
+        history.dispatch({ values: new Map([['next', 2]]) })
         const fresh = history.log[0]
         if (fresh?.kind !== 'operation') throw new Error('expected operation')
         expect(fresh.op.values.size).toBe(1)
         expect(history.replayCheck()).toBe(true)
+    })
+
+    it('clones only the fresh inverse when undoing a library-owned compensation', () => {
+        let clones = 0
+        const history = createUndoLog({
+            ...testConfig,
+            clone: (op: TestOp) => {
+                clones++
+                return structuredClone(op)
+            },
+        })
+        history.dispatch({ kind: 'set', key: 'x', value: 4 })
+        clones = 0
+
+        expect(history.undo()).toBe(true)
+        expect(clones).toBe(1)
+        expect(history.state.x).toBe(0)
+    })
+})
+
+describe('public log snapshots', () => {
+    it('keeps identity stable until the log mutates', () => {
+        const history = createUndoLog(testConfig)
+        const empty = history.log
+        expect(history.log).toBe(empty)
+
+        history.dispatch({ kind: 'set', key: 'x', value: 3 })
+        const dispatched = history.log
+        expect(dispatched).not.toBe(empty)
+        expect(history.log).toBe(dispatched)
+
+        history.compact()
+        expect(history.log).not.toBe(dispatched)
     })
 })
 

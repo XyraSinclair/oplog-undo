@@ -63,6 +63,11 @@ type InternalLogEntry<S, Op> = InternalOperationEntry<Op> | {
 
 const cloneState = <S>(state: S): S => structuredClone(state)
 
+const libraryOwnedFrozenOps = new WeakSet<object>()
+
+const isObject = (value: unknown): value is object =>
+    (typeof value === 'object' && value !== null) || typeof value === 'function'
+
 /** Recursively freezes the cloned property graph. Cycles are supported. */
 function deepFreeze<T>(value: T, seen = new WeakSet<object>()): T {
     if ((typeof value !== 'object' && typeof value !== 'function') || value === null) return value
@@ -146,6 +151,8 @@ class UndoLogImpl<S, Op> implements UndoLog<S, Op> {
     private undoStack: HistoryRecord<Op>[] = []
     private redoStack: HistoryRecord<Op>[] = []
     private activeGesture: { snapshot: S } | undefined
+    private revision = 0
+    private cachedLog: { revision: number; value: readonly LogEntry<Op, S>[] } | undefined
 
     constructor(private readonly config: UndoLogConfig<S, Op>) {
         this.initial = cloneState(config.initial)
@@ -157,11 +164,14 @@ class UndoLogImpl<S, Op> implements UndoLog<S, Op> {
     }
 
     get log(): readonly LogEntry<Op, S>[] {
+        if (this.cachedLog?.revision === this.revision) return this.cachedLog.value
         const detached = this.entries.map((entry): InternalLogEntry<S, Op> =>
             entry.kind === 'checkpoint'
                 ? deepFreeze({ kind: 'checkpoint', state: deepFreeze(cloneState(entry.state)) })
                 : deepFreeze({ kind: 'operation', effect: entry.effect, op: this.freezeOp(entry.op) }))
-        return Object.freeze(detached)
+        const value: readonly LogEntry<Op, S>[] = Object.freeze(detached)
+        this.cachedLog = { revision: this.revision, value }
+        return value
     }
 
     get canUndo(): boolean {
@@ -266,6 +276,7 @@ class UndoLogImpl<S, Op> implements UndoLog<S, Op> {
         this.entries = [checkpoint]
         this.undoStack = []
         this.redoStack = []
+        this.revision++
     }
 
     /** Restore already-validated entries and rebuild transient stacks. */
@@ -278,6 +289,7 @@ class UndoLogImpl<S, Op> implements UndoLog<S, Op> {
                     state: deepFreeze(cloneState(source.state as S)),
                 })
                 this.entries.push(checkpoint)
+                this.revision++
                 this.current = cloneState(source.state as S)
                 this.undoStack = []
                 this.redoStack = []
@@ -301,7 +313,7 @@ class UndoLogImpl<S, Op> implements UndoLog<S, Op> {
     }
 
     private prepare(op: Op): { op: Op; compensation: Op; after: S } {
-        const stored = this.freezeOp(op)
+        const stored = isObject(op) && libraryOwnedFrozenOps.has(op) ? op : this.freezeOp(op)
         const compensation = this.freezeOp(this.config.invert(stored, this.current))
         return {
             op: stored,
@@ -320,11 +332,14 @@ class UndoLogImpl<S, Op> implements UndoLog<S, Op> {
         const entry = deepFreeze({ kind: 'operation' as const, effect, op: prepared.op })
         this.current = prepared.after
         this.entries.push(entry)
+        this.revision++
     }
 
     private freezeOp(op: Op): Op {
         const cloned = this.config.clone ? this.config.clone(op) : structuredClone(op)
-        return deepFreeze(cloned)
+        const frozen = deepFreeze(cloned)
+        if (isObject(frozen)) libraryOwnedFrozenOps.add(frozen)
+        return frozen
     }
 
     private assertNoGesture(action: string): void {
