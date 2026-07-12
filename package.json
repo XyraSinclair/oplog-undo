@@ -46,6 +46,7 @@
         "build": "tsc -p tsconfig.build.json",
         "test": "vitest run",
         "bench": "npm run build && node --expose-gc bench/receipts.mjs",
+        "prepack": "npm run build",
         "release": "npm publish --access public",
         "prepublishOnly": "npm run test && npm run build"
     },
@@ -59,7 +60,7 @@
     },
     "devDependencies": {
         "@types/node": "^24.0.0",
-        "cyclebench": "file:../cyclebench",
+        "cyclebench": "^0.1.0",
         "react": "^19.1.1",
         "redux": "^5.0.1",
         "redux-undo": "^1.1.0",
