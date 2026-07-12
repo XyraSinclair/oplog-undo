@@ -63,8 +63,6 @@ type InternalLogEntry<S, Op> = InternalOperationEntry<Op> | {
 
 const cloneState = <S>(state: S): S => structuredClone(state)
 
-const libraryOwnedFrozenOps = new WeakSet<object>()
-
 const isObject = (value: unknown): value is object =>
     (typeof value === 'object' && value !== null) || typeof value === 'function'
 
@@ -312,8 +310,13 @@ class UndoLogImpl<S, Op> implements UndoLog<S, Op> {
         }
     }
 
+    // Per-instance so ownership is non-transferable: an op this log froze,
+    // dispatched into ANOTHER log, goes through that log's own clone path
+    // (including any custom clone) instead of being trusted on sight.
+    private readonly ownedFrozenOps = new WeakSet<object>()
+
     private prepare(op: Op): { op: Op; compensation: Op; after: S } {
-        const stored = isObject(op) && libraryOwnedFrozenOps.has(op) ? op : this.freezeOp(op)
+        const stored = isObject(op) && this.ownedFrozenOps.has(op) ? op : this.freezeOp(op)
         const compensation = this.freezeOp(this.config.invert(stored, this.current))
         return {
             op: stored,
@@ -337,7 +340,7 @@ class UndoLogImpl<S, Op> implements UndoLog<S, Op> {
 
     private freezeOp(op: Op): Op {
         const frozen = this.cloneFrozenOp(op)
-        if (isObject(frozen)) libraryOwnedFrozenOps.add(frozen)
+        if (isObject(frozen)) this.ownedFrozenOps.add(frozen)
         return frozen
     }
 

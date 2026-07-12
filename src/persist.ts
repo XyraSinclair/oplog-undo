@@ -101,6 +101,13 @@ export function save<S, Op>(
     storage.setItem(key, serialize(log, options))
 }
 
+/**
+ * The envelope is self-contained: replay starts from the DOCUMENT's initial
+ * state, never from `config.initial`. Callers bypassing load() to use
+ * deserialize() + restoreUndoLog() directly must preserve that —
+ * `restoreUndoLog({ ...config, initial: document.initial }, ...)` — or a
+ * document saved against one base silently replays against another.
+ */
 export function load<S, Op>(
     storage: StorageAdapter,
     key: string,
