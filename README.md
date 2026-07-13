@@ -158,12 +158,13 @@ would change under JSON (for example `NaN`, `-0`, `Date`, or `Map`).
 
 ## Receipts
 
-Node 24.13.1, Apple Silicon, macOS; reproduce with `npm run bench`. The latest
-run was taken under substantial shared-machine load (load average 15.1 before
-and 14.6 after, with 61 logged-in users), so these are loaded-host receipts,
-not a quiet-machine ceiling. The script uses `cyclebench` to interleave
-candidates and verify equal outputs, runs each memory candidate in an isolated
-`--expose-gc` process, and writes raw results to ignored `bench/latest.json`.
+Node 24.13.1, Apple M5 Max, macOS; reproduce with `npm run bench`. The
+publication-gate run used a shared machine at load average
+11.05/11.69/13.85 before and 11.04/11.68/13.83 after, so these are loaded-host
+receipts, not a quiet-machine ceiling. The script uses `cyclebench` to
+interleave candidates and verify equal outputs, runs each memory candidate in
+five isolated `--expose-gc` processes, reports their median, and writes raw
+samples to ignored `bench/latest.json`.
 
 ### Retained memory after 10,000 dispatches
 
@@ -173,9 +174,9 @@ than manufacturing the worst case where every edit duplicates all 1 MiB.
 
 | history | retained heap + array buffers |
 |---|---:|
-| **oplog-undo** | **4.79 MiB** |
-| `redux-undo` | 315.07 MiB |
-| `zundo` | 315.09 MiB |
+| **oplog-undo** | **4.81 MiB** |
+| `redux-undo` | 314.22 MiB |
+| `zundo` | 314.25 MiB |
 
 Snapshot history is `O(n × changed state)` (and `O(n × state)` when each edit
 rebuilds the whole state); this operation log is `O(n × operation)`.
@@ -187,22 +188,22 @@ the headline equally weights 10-op and 100-op sessions.
 
 | history | median session | versus fastest |
 |---|---:|---:|
-| `redux-undo` | 28.0 µs | fastest (statistical tie) |
-| `zundo` | 30.0 µs | 1.07× |
-| **oplog-undo** | 295 µs | 10.5× |
+| `zundo` | 16.5 µs | fastest (statistical tie) |
+| `redux-undo` | 16.8 µs | 1.02× |
+| **oplog-undo** | 142 µs | 8.60× |
 
 The cost is chiefly the safety boundary: each caller-owned operation and each
 fresh inverse is cloned and frozen. Library-owned frozen compensations are
 reused by undo/redo. Small domain operations keep the absolute cost modest,
 but this library is not the throughput winner.
 
-### The honest undo loss
+### Undo throughput tradeoff
 
-With a 32 KiB edit, an undo+redo round trip takes 10.8 µs here versus 225 ns
-for `redux-undo` and 717 ns for `zundo`: a 47.9× steady-state ratio to the
+With a 32 KiB edit, an undo+redo round trip takes 5.65 µs here versus 134 ns
+for `redux-undo` and 419 ns for `zundo`: a 42.2× steady-state ratio to the
 fastest snapshot incumbent in this loaded run. An apply-only control takes
-5.34 µs. Roughly half the oplog time is therefore the two required domain
-folds; the other half is the clone/freeze ownership boundary for the two fresh
+3.28 µs, so more than half the oplog time is the two required domain folds;
+the remainder includes the clone/freeze ownership boundary for two fresh
 inverse operations. Snapshot undo restores a reference in `O(1)` and pays
 neither cost on this path.
 
@@ -227,7 +228,7 @@ live state, `canUndo`, `canRedo`, `replayCheck()`, and JSON-log replay. A
 separate 500-seed persistence fuzz mixes gestures and compaction into save/load
 round trips.
 
-## Honest limitations
+## Limitations
 
 - Undo time includes `apply`; expensive folds make snapshot restoration much
   faster.
@@ -237,6 +238,12 @@ round trips.
   or collaborative/branching merge semantics.
 - Persistence is deliberately JSON, with no schema migration registry or
   asynchronous storage protocol in v0.1.
+
+## Install
+
+```sh
+npm install oplog-undo
+```
 
 ## License
 

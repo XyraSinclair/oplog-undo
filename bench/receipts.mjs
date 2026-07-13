@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { performance } from 'node:perf_hooks'
+import { loadavg } from 'node:os'
 import { compare } from 'cyclebench'
 import { createStore } from 'zustand/vanilla'
 import { temporal } from 'zundo'
@@ -11,6 +12,7 @@ import { createUndoLog } from '../dist/index.js'
 const EDIT_BYTES = 32 * 1024
 const STABLE_BYTES = 992 * 1024
 const OPS = 10_000
+const loadAtStart = loadavg()
 
 const makeLargeState = () => ({
     buffer: new Uint8Array(EDIT_BYTES),
@@ -92,13 +94,21 @@ if (memoryArg) {
 }
 
 const script = fileURLToPath(import.meta.url)
-const memory = Object.fromEntries(['oplog-undo', 'redux-undo', 'zundo'].map((candidate) => {
-    const output = execFileSync(process.execPath, ['--expose-gc', script, `--memory=${candidate}`], {
-        encoding: 'utf8',
-        maxBuffer: 10 * 1024 * 1024,
+const memoryRepetitions = 5
+const median = (values) => [...values].sort((a, b) => a - b)[Math.floor(values.length / 2)]
+const memorySamples = Object.fromEntries(['oplog-undo', 'redux-undo', 'zundo'].map((candidate) => {
+    const samples = Array.from({ length: memoryRepetitions }, () => {
+        const output = execFileSync(process.execPath, ['--expose-gc', script, `--memory=${candidate}`], {
+            encoding: 'utf8',
+            maxBuffer: 10 * 1024 * 1024,
+        })
+        return JSON.parse(output).bytes
     })
-    return [candidate, JSON.parse(output).bytes]
+    return [candidate, samples]
 }))
+const memory = Object.fromEntries(
+    Object.entries(memorySamples).map(([candidate, samples]) => [candidate, median(samples)]),
+)
 
 console.log('\nMEMORY · 10,000 ops · ~1 MiB logical state (32 KiB edited buffer)')
 console.table(Object.fromEntries(Object.entries(memory).map(([name, bytes]) => [name, {
@@ -220,11 +230,14 @@ const result = {
     generatedAt: new Date().toISOString(),
     node: process.version,
     platform: `${process.platform}/${process.arch}`,
+    loadAverage: { start: loadAtStart, end: loadavg() },
     memory,
+    memorySamples,
     throughput: JSON.parse(JSON.stringify(throughput)),
     undoCost: JSON.parse(JSON.stringify(undoCost)),
     persistence,
 }
 writeFileSync(new URL('./latest.json', import.meta.url), `${JSON.stringify(result, null, 2)}\n`)
 
+console.log(`load average: ${loadAtStart.map((value) => value.toFixed(2)).join('/')} → ${loadavg().map((value) => value.toFixed(2)).join('/')}`)
 console.log(`\ncompleted in ${((performance.now()) / 1000).toFixed(1)}s process uptime`)
